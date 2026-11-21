@@ -371,6 +371,13 @@ worker_thread (GTask *task, gpointer object, gpointer task_data,
   switch (work->operation)
     {
     case WORK_OPEN:
+      if (self->resident)
+        {
+          /* The TA and the sensor are up since the first open: only the IRQs queued meanwhile go */
+          goodix_qsee_sensor_wait_irq (&self->sensor, 0);
+          g_task_return_boolean (task, TRUE);
+          return;
+        }
       self->profile = fpi_device_get_driver_data (FP_DEVICE (self));
       self->p = goodix_qsee_profile_get (self->profile);
       if (!self->p)
@@ -385,21 +392,14 @@ worker_thread (GTask *task, gpointer object, gpointer task_data,
       if (goodix_qsee_qsee_open (&self->qsee, self->ta_name))
         { error = io_error ("opening Goodix TA"); break; }
       if (!bring_up (self, &error)) break;
+      self->resident = TRUE;
       g_task_return_boolean (task, TRUE);
       return;
     case WORK_CLOSE:
-      /* The Android HAL (gf_hal_common_close) sends EXIT with a zeroed header-only payload before it shuts
-       * the TA down.  The close below unloads the TA when this open loaded it; a TA kept resident by
-       * something else needs the EXIT even more, since INIT on top of INIT fills its heap. */
-      if (self->p->exit_len)
-        {
-          g_autofree guint8 *payload = g_malloc0 (self->p->exit_len);
-          g_autoptr(GError) exit_error = NULL;
-          if (!invoke_success (self, CMD_EXIT, payload, self->p->exit_len, &exit_error))
-            fp_warn ("Goodix EXIT failed: %s", exit_error->message);
-        }
-      goodix_qsee_qsee_close (&self->qsee);
-      goodix_qsee_sensor_close (&self->sensor);
+      /* As the Android HAL, opened once and kept: the TA stays loaded and initialised and the sensor
+       * powered until the process ends (shut_down). A close that unloaded the TA made every claim a
+       * TA load, and about thirty loads in one boot wedged TZ (a hard lockup on SM7150, 2026-11-21);
+       * reopening a TA without unloading it means a second INIT, which leaks its heap. */
       g_task_return_boolean (task, TRUE);
       return;
     case WORK_LIST:
@@ -654,10 +654,31 @@ fpi_device_goodixqsee_init (FpiDeviceGoodixQsee *self)
   self->token_provider = goodix_qsee_challenge_token;
 }
 
+/* The end of the resident TA: EXIT, as the Android HAL's close (gf_hal_common_close) with a zeroed header-only
+ * payload, then the sessions go (the kernel unloads a TA this process loaded with its last session) and the
+ * sensor is powered down. Also what the process's exit does to the descriptors. */
+static void
+shut_down (FpiDeviceGoodixQsee *self)
+{
+  if (!self->resident)
+    return;
+  if (self->p->exit_len)
+    {
+      g_autofree guint8 *payload = g_malloc0 (self->p->exit_len);
+      g_autoptr(GError) exit_error = NULL;
+      if (!invoke_success (self, CMD_EXIT, payload, self->p->exit_len, &exit_error))
+        fp_warn ("Goodix EXIT failed: %s", exit_error->message);
+    }
+  goodix_qsee_qsee_close (&self->qsee);
+  goodix_qsee_sensor_close (&self->sensor);
+  self->resident = FALSE;
+}
+
 static void
 fpi_device_goodixqsee_finalize (GObject *object)
 {
   FpiDeviceGoodixQsee *self = FPI_DEVICE_GOODIXQSEE (object);
+  shut_down (self);
   g_clear_pointer (&self->ta_name, g_free);
   G_OBJECT_CLASS (fpi_device_goodixqsee_parent_class)->finalize (object);
 }

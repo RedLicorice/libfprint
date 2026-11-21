@@ -119,6 +119,7 @@ close_session (int fd, uint32_t session)
  * stored templates and then fails with GF_ERROR_OUT_OF_MEMORY.  So when the TA is not resident this open
  * loads it through the privileged device and holds the load session until close, which unloads it (the
  * kernel unloads a TA with its last session).  A TA something else keeps resident is only attached to.
+ * The driver opens it once per process and keeps it (goodix-qsee.c, WORK_CLOSE): one load, one INIT.
  */
 int
 goodix_qsee_qsee_open (struct goodix_qsee_qsee *qsee, const char *ta_name)

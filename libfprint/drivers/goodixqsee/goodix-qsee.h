@@ -16,6 +16,7 @@ struct _FpiDeviceGoodixQsee
   struct goodix_qsee_sensor sensor;
   struct goodix_qsee_qsee qsee;
   gchar *ta_name;
+  gboolean resident;  /* TA loaded and INIT done, sensor powered: kept for the life of the process */
   guint profile;
   const struct goodix_qsee_profile *p;
   GoodixQseeTokenProvider token_provider;
